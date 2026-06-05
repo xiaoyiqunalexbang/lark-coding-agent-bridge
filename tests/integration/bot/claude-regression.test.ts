@@ -18,7 +18,7 @@ describe('Claude IM regression boundaries', () => {
     expect(getRequireMentionInGroup(cfg)).toBe(true);
   });
 
-  it('keeps markdown as the default reply mode and card as the explicit stop-button mode', () => {
+  it('uses card as the default reply mode while preserving explicit reply modes', () => {
     const defaultCfg = {
       accounts: { app: { id: 'app-id', secret: 'secret', tenant: 'feishu' as const } },
     };
@@ -26,9 +26,14 @@ describe('Claude IM regression boundaries', () => {
       ...defaultCfg,
       preferences: { messageReply: 'card' as const },
     };
+    const markdownCfg = {
+      ...defaultCfg,
+      preferences: { messageReply: 'markdown' as const },
+    };
 
-    expect(getMessageReplyMode(defaultCfg)).toBe('markdown');
+    expect(getMessageReplyMode(defaultCfg)).toBe('card');
     expect(getMessageReplyMode(cardCfg)).toBe('card');
+    expect(getMessageReplyMode(markdownCfg)).toBe('markdown');
   });
 
   it('queues messages that arrive while a run is active and flushes them as the next batch', () => {

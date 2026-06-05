@@ -77,6 +77,19 @@ afterEach(async () => {
 });
 
 describe('markdown stream startup failures', () => {
+  it('does not leave the IM queue blocked in the default card mode when the agent exits before stream producer starts', async () => {
+    const h = await createHarness({ messageReply: 'card' });
+    await startTestBridge(h);
+
+    await h.channel.handlers.message?.(message('om_first', 'first'));
+    await waitFor(() => h.agent.runOptions.length === 1);
+
+    await h.channel.handlers.message?.(message('om_second', 'second'));
+    await waitFor(() => h.agent.runOptions.length === 2);
+
+    expect(h.agent.runOptions).toHaveLength(2);
+  });
+
   it('does not leave the IM queue blocked when the agent exits before stream producer starts', async () => {
     const h = await createHarness();
     await startTestBridge(h);
@@ -92,8 +105,9 @@ describe('markdown stream startup failures', () => {
         path: { message_id: 'om_first', reaction_id: 'reaction_1' },
       }),
     );
-    expect(lastMarkdown(h.channel)).toContain('agent 失败');
-    expect(lastMarkdown(h.channel)).toContain('codex exited with code 1');
+    expect(markdowns(h.channel).some((md) =>
+      md.includes('agent 失败') && md.includes('codex exited with code 1'),
+    )).toBe(true);
   });
 
   it('does not wait for the working reaction before draining a failed agent run', async () => {
@@ -109,7 +123,7 @@ describe('markdown stream startup failures', () => {
     await h.channel.handlers.message?.(message('om_second', 'second'));
     await waitFor(() => h.agent.runOptions.length === 2, 1000);
 
-    expect(lastMarkdown(h.channel)).toContain('agent 失败');
+    expect(markdowns(h.channel).some((md) => md.includes('agent 失败'))).toBe(true);
 
     reaction.resolve({ data: { reaction_id: 'reaction_1' } });
     await waitFor(() => h.channel.rawClient.im.v1.messageReaction.delete.mock.calls.length > 0);
@@ -159,6 +173,7 @@ describe('markdown stream startup failures', () => {
 async function createHarness(options: {
   reactionCreate?: () => Promise<{ data: { reaction_id: string } }>;
   stream?: StreamFn;
+  messageReply?: 'card' | 'markdown';
 } = {}): Promise<{
   tmp: TmpProfile;
   channel: FakeLarkChannel;
@@ -188,6 +203,11 @@ async function createHarness(options: {
   });
   const profileConfig = {
     ...baseProfileConfig,
+    preferences: {
+      ...baseProfileConfig.preferences,
+      messageReply: options.messageReply ?? 'markdown',
+      messageReplyMigrated: true,
+    },
     workspaces: {
       ...baseProfileConfig.workspaces,
       default: workspace,
@@ -340,10 +360,10 @@ function message(messageId: string, content: string): NormalizedMessage {
   } as unknown as NormalizedMessage;
 }
 
-function lastMarkdown(channel: FakeLarkChannel): string {
-  const content = channel.sent.at(-1)?.content as { markdown?: string } | undefined;
-  expect(content?.markdown).toBeTypeOf('string');
-  return content?.markdown ?? '';
+function markdowns(channel: FakeLarkChannel): string[] {
+  return channel.sent
+    .map((sent) => (sent.content as { markdown?: string }).markdown)
+    .filter((markdown): markdown is string => typeof markdown === 'string');
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {

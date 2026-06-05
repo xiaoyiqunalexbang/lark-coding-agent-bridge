@@ -19,32 +19,34 @@ export interface RunCardRenderOptions {
 }
 
 export function renderCard(state: RunState, options: RunCardRenderOptions = {}): object {
-  const elements: object[] = [];
+  const contentElements: object[] = [];
 
   if (state.reasoning.content) {
-    elements.push(reasoningPanel(state.reasoning.content, state.reasoning.active));
+    contentElements.push(reasoningPanel(state.reasoning.content, state.reasoning.active));
   }
 
   for (const group of groupBlocks(state.blocks)) {
     if (group.kind === 'text') {
       if (group.content.trim()) {
-        elements.push(markdown(group.content));
+        contentElements.push(markdown(group.content));
       }
     } else {
-      elements.push(...renderToolGroup(group.tools, state.terminal !== 'running'));
+      contentElements.push(...renderToolGroup(group.tools, state.terminal !== 'running'));
     }
   }
 
   if (state.terminal === 'interrupted') {
-    elements.push(noteMd('_⏹ 已被中断_'));
+    contentElements.push(noteMd('_⏹ 已被中断_'));
   } else if (state.terminal === 'idle_timeout') {
     const mins = state.idleTimeoutMinutes ?? 0;
-    elements.push(noteMd(`_⏱ ${mins} 分钟无响应,已自动终止_`));
+    contentElements.push(noteMd(`_⏱ ${mins} 分钟无响应,已自动终止_`));
   } else if (state.terminal === 'error' && state.errorMsg) {
-    elements.push(noteMd(`⚠️ agent 失败：${state.errorMsg}`));
-  } else if (state.terminal === 'done' && elements.length === 0) {
-    elements.push(noteMd('_（未返回内容）_'));
+    contentElements.push(noteMd(`⚠️ agent 失败：${state.errorMsg}`));
+  } else if (state.terminal === 'done' && contentElements.length === 0) {
+    contentElements.push(noteMd('_（未返回内容）_'));
   }
+
+  const elements: object[] = [statusPanel(state), ...contentElements];
 
   if (state.terminal === 'running') {
     if (state.footer) elements.push(footerStatus(state.footer));
@@ -108,7 +110,7 @@ function toolPanel(tool: ToolEntry, expanded: boolean): object {
   return collapsiblePanel({
     title: toolHeaderText(tool),
     expanded,
-    border: tool.status === 'error' ? 'red' : 'grey',
+    border: tool.status === 'error' ? 'red' : tool.status === 'done' ? 'green' : 'blue',
     body: toolBodyMd(tool) || '_无输出_',
   });
 }
@@ -126,24 +128,105 @@ function toolPanel(tool: ToolEntry, expanded: boolean): object {
  * `toolPanel(latest, true)` so live observation isn't sacrificed.
  */
 function collapsedToolSummary(tools: ToolEntry[], finalized: boolean): object {
-  const suffix = finalized ? '（已结束）' : '';
-  const title = `☕ **${tools.length} 个工具调用${suffix}**`;
+  const title = finalized
+    ? `✅ **执行操作｜${tools.length} 项已完成**`
+    : `🔧 **执行操作｜${tools.length} 项历史记录**`;
   const headerList = tools.map((t) => `- ${toolHeaderText(t)}`).join('\n');
   return {
     tag: 'collapsible_panel',
     expanded: false,
     header: panelHeader(title),
-    border: { color: 'blue', corner_radius: '5px' },
+    border: { color: finalized ? 'green' : 'blue', corner_radius: '5px' },
     vertical_spacing: '8px',
     padding: '8px 8px 8px 8px',
     elements: [{ tag: 'markdown', content: headerList, text_size: 'notation' }],
   };
 }
 
+function statusPanel(state: RunState): object {
+  const status = statusDisplay(state);
+  return {
+    tag: 'collapsible_panel',
+    expanded: true,
+    header: panelHeader(status.title),
+    border: { color: status.border, corner_radius: '5px' },
+    vertical_spacing: '8px',
+    padding: '8px 8px 8px 8px',
+    elements: [{ tag: 'markdown', content: status.detail, text_size: 'notation' }],
+  };
+}
+
+function statusDisplay(state: RunState): { title: string; border: BorderColor; detail: string } {
+  const toolCount = state.blocks.filter((b) => b.kind === 'tool').length;
+  const toolSuffix = toolCount > 0 ? ` · 已记录 ${toolCount} 个工具调用` : '';
+
+  if (state.terminal === 'done') {
+    return {
+      title: '✅ **已完成｜回复完成**',
+      border: 'green',
+      detail: `任务已完成${toolSuffix}`,
+    };
+  }
+  if (state.terminal === 'error') {
+    return {
+      title: '⚠️ **已结束｜执行出错**',
+      border: 'red',
+      detail: '运行过程中出现错误，请查看下方错误信息。',
+    };
+  }
+  if (state.terminal === 'interrupted') {
+    return {
+      title: '⏹ **已结束｜已中断**',
+      border: 'grey',
+      detail: '本次运行已被用户中断。',
+    };
+  }
+  if (state.terminal === 'idle_timeout') {
+    const mins = state.idleTimeoutMinutes ?? 0;
+    return {
+      title: '⏱ **已结束｜超时终止**',
+      border: 'red',
+      detail: `${mins} 分钟无响应，已自动终止。`,
+    };
+  }
+
+  const runningTool = latestRunningTool(state);
+  if (runningTool) {
+    return {
+      title: '🔄 **正在回复｜执行操作中**',
+      border: 'blue',
+      detail: `当前步骤：${toolHeaderText(runningTool)}${toolSuffix}`,
+    };
+  }
+  if (state.footer === 'streaming') {
+    return {
+      title: '🔄 **正在回复｜输出内容中**',
+      border: 'blue',
+      detail: `当前步骤：正在输出回复${toolSuffix}`,
+    };
+  }
+  return {
+    title: '🔄 **正在回复｜思考中**',
+    border: 'blue',
+    detail: `当前步骤：正在思考${toolSuffix}`,
+  };
+}
+
+function latestRunningTool(state: RunState): ToolEntry | undefined {
+  for (let i = state.blocks.length - 1; i >= 0; i--) {
+    const block = state.blocks[i];
+    if (!block) continue;
+    if (block.kind === 'tool' && block.tool.status === 'running') return block.tool;
+  }
+  return undefined;
+}
+
+type BorderColor = 'grey' | 'red' | 'blue' | 'green';
+
 interface PanelOpts {
   title: string;
   expanded: boolean;
-  border: 'grey' | 'red' | 'blue';
+  border: BorderColor;
   body: string;
 }
 
@@ -205,8 +288,8 @@ function summaryText(state: RunState): string {
   if (state.terminal === 'interrupted') return '已中断';
   if (state.terminal === 'idle_timeout') return '已超时';
   if (state.terminal === 'error') return '出错';
-  if (state.terminal === 'done') return '已完成';
-  if (state.footer === 'tool_running') return '正在调用工具';
+  if (state.terminal === 'done') return '✅ 已完成';
+  if (state.footer === 'tool_running') return '正在执行操作';
   if (state.footer === 'streaming') return '正在输出';
   return '思考中';
 }
